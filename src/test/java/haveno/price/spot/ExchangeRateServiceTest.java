@@ -179,7 +179,7 @@ public class ExchangeRateServiceTest {
                 buildDummyExchangeRateProviderWithRateAndTimestamp("binance", fiatCoin, 131000.0, validTimestamp));
         Map<String, Object> retrievedData = new ExchangeRateService(new StandardEnvironment(), providers, Collections.emptyList()).getAllMarketPrices();
         doSanityChecksForRetrievedDataMultipleProviders(retrievedData, providers);
-        // check that the provider's stale rate was removed resulting in 0 rates and a 0 timestamp
+        // check that the provider's stale rate was excluded resulting in 0 rates and a 0 timestamp
         assertEquals("0", retrievedData.get("mercadoBitcoinTs").toString());
         assertEquals("0", retrievedData.get("mercadoBitcoinCount").toString());
         // check that other providers are unaffected
@@ -187,6 +187,11 @@ public class ExchangeRateServiceTest {
         assertEquals("1", retrievedData.get("binanceCount").toString());
         assertEquals(validTimestamp.toString(), retrievedData.get("coinGeckoTs").toString());
         assertEquals(validTimestamp.toString(), retrievedData.get("binanceTs").toString());
+        // exclude the stale rate without writing back to the provider cache
+        List<ExchangeRate> rates = validateAndGetRetrievedRates(retrievedData);
+        assertEquals(1, rates.size());
+        assertEquals(130000.0, rates.get(0).getPrice());
+        assertEquals(1, providers.get(0).get().size());
     }
 
     @Test
