@@ -42,4 +42,9 @@ class Bitfinex extends ExchangeRateProvider {
         // Supported alts: DAI, ETC, ETH, LTC, XMR, ZEC
         return doGet(BitfinexExchange.class);
     }
+
+    @Override
+    protected boolean requiresFilterDuringBulkTickerRetrieval() {
+        return true; // otherwise perpetual contracts are returned as duplicates of their spot pairs
+    }
 }
