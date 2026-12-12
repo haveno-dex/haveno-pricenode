@@ -22,6 +22,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ExchangeRateTest {
 
@@ -35,6 +36,15 @@ public class ExchangeRateTest {
     public void getTimestamp_isMillis() {
         ExchangeRate rate = new ExchangeRate("XMR", "USD", 150.0, TIMESTAMP_MILLIS, "test");
         assertEquals(TIMESTAMP_MILLIS, rate.getTimestamp());
+    }
+
+    /**
+     * A timestamp in the future is capped at the current time, so the rate can still become stale.
+     */
+    @Test
+    public void getTimestamp_isCappedAtCurrentTime() {
+        ExchangeRate rate = new ExchangeRate("XMR", "USD", 150.0, Long.MAX_VALUE, "test");
+        assertTrue(rate.getTimestamp() <= System.currentTimeMillis());
     }
 
     /**

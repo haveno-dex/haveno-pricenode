@@ -66,7 +66,7 @@ public class ExchangeRate {
         this.baseCurrency = baseCurrency;
         this.counterCurrency = counterCurrency;
         this.price = price;
-        this.timestamp = timestamp;
+        this.timestamp = Math.min(timestamp, System.currentTimeMillis()); // an exchange may report a time in the future
         this.provider = provider;
     }
 

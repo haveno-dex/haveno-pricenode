@@ -24,6 +24,8 @@ import org.springframework.core.env.StandardEnvironment;
 
 import java.math.BigDecimal;
 import java.time.Duration;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -63,6 +65,23 @@ public class ExchangeRateProviderTest {
         assertPrice("310.00", ticker(null, null, "310.00"));
         assertPrice("310.00", ticker("310.44", null, "310.00"));
         assertNull(provider.getPrice(ticker(null, null, null)));
+    }
+
+    @Test
+    public void getAllMarketPrices_skipsInvalidPricesBeforeConversion() {
+        String name = provider.getName();
+        long now = System.currentTimeMillis();
+        ExchangeRate usd = new ExchangeRate("XMR", "USD", 330.0, now, name);
+        provider.put(Set.of(usd,
+                new ExchangeRate("ETH", "BTC", 0.03, now, name),
+                new ExchangeRate("XMR", "BTC", 0.0, now, name),
+                new ExchangeRate("XMR", "EUR", -1.0, now, name),
+                new ExchangeRate("XMR", "GBP", Double.NaN, now, name),
+                new ExchangeRate("XMR", "CAD", Double.POSITIVE_INFINITY, now, name)));
+
+        Map<String, Object> result = new ExchangeRateService(new StandardEnvironment(), List.of(provider), List.of()).getAllMarketPrices();
+        assertEquals(2, result.get(provider.getPrefix() + "Count"));
+        assertEquals(List.of(usd), result.get("data"));
     }
 
     private void assertPrice(String expected, Ticker ticker) {
