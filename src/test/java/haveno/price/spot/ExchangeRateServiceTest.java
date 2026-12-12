@@ -28,6 +28,7 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.StandardEnvironment;
+import org.springframework.http.HttpStatus;
 
 import javax.annotation.Nullable;
 
@@ -100,7 +101,7 @@ public class ExchangeRateServiceTest {
         ExchangeRateProvider dummyProvider = buildDummyExchangeRateProvider(numberOfCurrencyPairsOnExchange);
         Map<String, Object> retrievedData = new ExchangeRateService(
                 new StandardEnvironment(), Collections.singletonList(dummyProvider), Collections.emptyList()).getAllMarketPrices();
-        doSanityChecksForRetrievedDataSingleProvider(retrievedData, dummyProvider, numberOfCurrencyPairsOnExchange);
+        doSanityChecksForRetrievedDataSingleProvider(retrievedData, dummyProvider, 0); // one exchange cannot price xmr
 
         // One rate was provided by this provider, so the timestamp should not be 0
         assertNotEquals(0L, retrievedData.get(dummyProvider.getPrefix() + "Ts"));
@@ -109,7 +110,7 @@ public class ExchangeRateServiceTest {
     @Test
     public void getAllMarketPrices_withMultipleProviders_differentCurrencyCodes() {
         int numberOfCurrencyPairsOnExchange = 1;
-        List<ExchangeRateProvider> providers = asList(
+        List<ExchangeRateProvider> providers = withXmrPrice(
             buildDummyExchangeRateProvider(numberOfCurrencyPairsOnExchange),
             buildDummyExchangeRateProvider(numberOfCurrencyPairsOnExchange));
         Map<String, Object> retrievedData = new ExchangeRateService(new StandardEnvironment(), providers, Collections.emptyList()).getAllMarketPrices();
@@ -151,10 +152,10 @@ public class ExchangeRateServiceTest {
     public void getAllMarketPrices_withMultipleProviders_overlappingCurrencyCodes() {
 
         // List of currencies for which multiple providers will have exchange rates
-        Set<String> rateCurrencyCodes = Sets.newHashSet("CURRENCY-1", "CURRENCY-2", "CURRENCY-3");
+        Set<String> rateCurrencyCodes = Sets.newHashSet("AUD", "CAD", "CHF");
 
         // Create several dummy providers, each providing their own rates for the same set of currencies
-        List<ExchangeRateProvider> providers = asList(
+        List<ExchangeRateProvider> providers = withXmrPrice(
                 buildDummyExchangeRateProvider(rateCurrencyCodes, null),
                 buildDummyExchangeRateProvider(rateCurrencyCodes, null));
         Map<String, Object> retrievedData = new ExchangeRateService(new StandardEnvironment(), providers, Collections.emptyList()).getAllMarketPrices();
@@ -173,7 +174,7 @@ public class ExchangeRateServiceTest {
         // insert a stale rate
         long staleTimestamp = 10000L;
         Long validTimestamp = System.currentTimeMillis();
-        List<ExchangeRateProvider> providers = asList(
+        List<ExchangeRateProvider> providers = withXmrPrice(
                 buildDummyExchangeRateProviderWithRateAndTimestamp("mercadoBitcoin", fiatCoin, 129000.0, staleTimestamp),
                 buildDummyExchangeRateProviderWithRateAndTimestamp("coinGecko", fiatCoin, 129000.0, validTimestamp),
                 buildDummyExchangeRateProviderWithRateAndTimestamp("binance", fiatCoin, 131000.0, validTimestamp));
@@ -188,16 +189,150 @@ public class ExchangeRateServiceTest {
         assertEquals(validTimestamp.toString(), retrievedData.get("coinGeckoTs").toString());
         assertEquals(validTimestamp.toString(), retrievedData.get("binanceTs").toString());
         // exclude the stale rate without writing back to the provider cache
-        List<ExchangeRate> rates = validateAndGetRetrievedRates(retrievedData);
-        assertEquals(1, rates.size());
-        assertEquals(130000.0, rates.get(0).getPrice());
+        assertEquals(Map.of("BTC/XMR", 1.0, "XMR/BRL", 130000.0), getPricesByPair(retrievedData));
         assertEquals(1, providers.get(0).get().size());
+    }
+
+    /**
+     * Tests that the XMR price is the median of the exchanges, where the price at each
+     * exchange is the median of its XMR markets, and that all prices are derived from it
+     */
+    @Test
+    public void getAllMarketPrices_xmrPriceIsMedianOfMarketsAndExchanges() {
+        List<ExchangeRateProvider> providers = asList(
+                buildDummyExchangeRateProviderWithRates("kraken", Map.of(
+                        "XMR/USD", 290.0, // 0.0058 btc
+                        "USDT/XMR", 1 / 295.0, // 0.0059 btc
+                        "XMR/EUR", 240.0, // 0.0060 btc
+                        "XMR/BTC", 0.008,
+                        "BTC/USD", 50000.0,
+                        "BTC/EUR", 40000.0,
+                        "USDT/BTC", 1 / 50000.0,
+                        "ETH/BTC", 0.05)),
+                buildDummyExchangeRateProviderWithRates("bitfinex", Map.of("XMR/BTC", 0.0062)),
+                buildDummyExchangeRateProviderWithRates("poloniex", Map.of("XMR/BTC", 0.0061)),
+                buildDummyExchangeRateProviderWithRates("whitebit", Map.of("XMR/BTC", 0.0063)),
+                buildDummyExchangeRateProviderWithRates("coingecko", Map.of("BTC/USD", 0.0)), // invalid price
+                buildDummyExchangeRateProviderWithRates("htx", Map.of("USDT/XMR", 1 / 320.0, "USDT/BTC", 1 / 50000.0))); // 0.0064 btc
+        Map<String, Object> retrievedData = new ExchangeRateService(new StandardEnvironment(), providers, Collections.emptyList()).getAllMarketPrices();
+
+        // kraken's median market is 0.00595 btc, so the median of the exchanges is 0.0062 btc, whereas
+        // it is 0.0063 btc with kraken's mean market and the median of all markets is 0.00615 btc
+        Map<String, Double> prices = getPricesByPair(retrievedData);
+        assertEquals(5, prices.size());
+        assertEquals(1 / 0.0062, prices.get("BTC/XMR"), 1e-9);
+        assertEquals(310.0, prices.get("XMR/USD"), 1e-9);
+        assertEquals(248.0, prices.get("XMR/EUR"), 1e-9);
+        assertEquals(1 / 310.0, prices.get("USDT/XMR"), 1e-12);
+        assertEquals(0.05 / 0.0062, prices.get("ETH/XMR"), 1e-9);
+    }
+
+    /**
+     * Tests that the XMR market of an exchange is converted to BTC with the BTC price of
+     * the same exchange, not with the aggregate BTC price
+     */
+    @Test
+    public void getAllMarketPrices_xmrMarketUsesBtcPriceOfSameExchange() {
+        List<ExchangeRateProvider> providers = asList(
+                buildDummyExchangeRateProviderWithRates("kraken", Map.of("XMR/USD", 300.0, "BTC/USD", 50000.0)), // 0.0060 btc
+                buildDummyExchangeRateProviderWithRates("bitfinex", Map.of("XMR/USD", 306.0, "BTC/USD", 51000.0)), // 0.0060 btc
+                buildDummyExchangeRateProviderWithRates("htx", Map.of("XMR/USD", 330.0, "BTC/USD", 55000.0))); // 0.0060 btc
+        Map<String, Object> retrievedData = new ExchangeRateService(new StandardEnvironment(), providers, Collections.emptyList()).getAllMarketPrices();
+
+        // the aggregate btc price is 50500 usd, without the outlier
+        Map<String, Double> prices = getPricesByPair(retrievedData);
+        assertEquals(2, prices.size());
+        assertEquals(1 / 0.0060, prices.get("BTC/XMR"), 1e-9);
+        assertEquals(303.0, prices.get("XMR/USD"), 1e-9);
+    }
+
+    /**
+     * Tests that prices are derived without an XMR/BTC market, and that an XMR market
+     * is not published when its price cannot be derived
+     */
+    @Test
+    public void getAllMarketPrices_withoutXmrBtcMarket() {
+        List<ExchangeRateProvider> providers = asList(
+                buildDummyExchangeRateProviderWithRates("kraken", Map.of(
+                        "XMR/USD", 300.0, // 0.0060 btc
+                        "XMR/BRL", 1500.0,
+                        "BTC/USD", 50000.0,
+                        "BTC/EUR", 40000.0)),
+                buildDummyExchangeRateProviderWithRates("bitfinex", Map.of("XMR/USD", 310.0, "BTC/USD", 50000.0)), // 0.0062 btc
+                buildDummyExchangeRateProviderWithRates("htx", Map.of("USDT/XMR", 1 / 300.0, "USDT/BTC", 1 / 50000.0)),
+                buildDummyExchangeRateProviderWithRates("whitebit", Map.of("USDT/XMR", 1 / 310.0, "USDT/BTC", 1 / 50000.0)));
+        Map<String, Object> retrievedData = new ExchangeRateService(new StandardEnvironment(), providers, Collections.emptyList()).getAllMarketPrices();
+
+        // the median of the exchanges is 0.0061 btc
+        Map<String, Double> prices = getPricesByPair(retrievedData);
+        assertEquals(4, prices.size());
+        assertEquals(1 / 0.0061, prices.get("BTC/XMR"), 1e-9);
+        assertEquals(305.0, prices.get("XMR/USD"), 1e-9);
+        assertEquals(1 / 305.0, prices.get("USDT/XMR"), 1e-12);
+        assertEquals(244.0, prices.get("XMR/EUR"), 1e-9);
+    }
+
+    @Test
+    public void getAllMarketPrices_requiresThreeExchangesInAgreementToDerivePrices() {
+        ExchangeRateProvider first = buildDummyExchangeRateProviderWithRates("first", Map.of(
+                "XMR/BTC", 0.006, "XMR/USD", 300.0, "BTC/USD", 50000.0, "BTC/EUR", 40000.0));
+        ExchangeRateProvider second = buildDummyExchangeRateProviderWithRates("second", Map.of("XMR/BTC", 0.06, "XMR/USD", 3000.0));
+        ExchangeRateProvider third = buildDummyExchangeRateProviderWithRates("third", Map.of("XMR/BTC", 0.006));
+        ExchangeRateProvider fourth = buildDummyExchangeRateProviderWithRates("fourth", Map.of("XMR/BTC", 0.006));
+        ExchangeRateService service = new ExchangeRateService(new StandardEnvironment(), List.of(first, second, third, fourth), List.of());
+        Map<String, Double> prices = getPricesByPair(service.getAllMarketPrices());
+        assertEquals(240.0, prices.get("XMR/EUR"), 1e-9);
+        assertEquals(1 / 0.006, prices.get("BTC/XMR"), 1e-9);
+
+        // two exchanges in agreement publish no prices, whether the others are far off or stale
+        third.put(Set.of(new ExchangeRate("XMR", "BTC", 0.06, System.currentTimeMillis(), "third")));
+        assertTrue(getPricesByPair(service.getAllMarketPrices()).isEmpty());
+        third.put(Set.of(new ExchangeRate("XMR", "BTC", 0.006, 10000L, "third")));
+        assertTrue(getPricesByPair(service.getAllMarketPrices()).isEmpty());
+        second.put(Set.of());
+        assertTrue(getPricesByPair(service.getAllMarketPrices()).isEmpty());
+
+        // an exchange agrees with the median when it is within 2.5% of it
+        second.put(Set.of(new ExchangeRate("XMR", "BTC", 0.00613, System.currentTimeMillis(), "second")));
+        assertEquals(240.0, getPricesByPair(service.getAllMarketPrices()).get("XMR/EUR"), 1e-9);
+        second.put(Set.of(new ExchangeRate("XMR", "BTC", 0.00616, System.currentTimeMillis(), "second")));
+        assertTrue(getPricesByPair(service.getAllMarketPrices()).isEmpty());
+    }
+
+    @Test
+    public void getAllMarketPrices_signalsMissingAgreementToClients() {
+        ExchangeRateProvider first = buildDummyExchangeRateProviderWithRates("first", Map.of("XMR/BTC", 0.005, "XMR/BRL", 1500.0));
+        ExchangeRateProvider second = buildDummyExchangeRateProviderWithRates("second", Map.of("XMR/BTC", 0.005));
+        ExchangeRateProvider third = buildDummyExchangeRateProviderWithRates("third", Map.of());
+        ExchangeRateService service = new ExchangeRateService(new StandardEnvironment(), List.of(first, second, third), List.of());
+        ExchangeRateController controller = new ExchangeRateController(service);
+
+        // an xmr market alone is not published
+        var response = controller.getAllMarketPrices();
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, response.getStatusCode());
+        assertTrue(getPricesByPair(response.getBody()).isEmpty());
+
+        third.put(Set.of(new ExchangeRate("XMR", "BTC", 0.005, System.currentTimeMillis(), "third")));
+        response = controller.getAllMarketPrices();
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        assertEquals(Map.of("BTC/XMR", 200.0), getPricesByPair(response.getBody()));
+    }
+
+    @Test
+    public void getAllMarketPrices_doesNotReuseOneBtcQuoteAcrossExchanges() {
+        List<ExchangeRateProvider> providers = List.of(
+                buildDummyExchangeRateProviderWithRates("first", Map.of("XMR/BTC", 0.006)),
+                buildDummyExchangeRateProviderWithRates("second", Map.of("USDT/XMR", 1 / 300.0)),
+                buildDummyExchangeRateProviderWithRates("third", Map.of("USDT/XMR", 1 / 300.0)),
+                buildDummyExchangeRateProviderWithRates("fourth", Map.of("USDT/BTC", 1 / 50000.0)));
+        ExchangeRateService service = new ExchangeRateService(new StandardEnvironment(), providers, List.of());
+        assertTrue(getPricesByPair(service.getAllMarketPrices()).isEmpty());
     }
 
     @Test
     public void havenoIndexCalculation_oneOutlierPriceWideRange() {
         String fiatCoin = "BRL";
-        List<ExchangeRateProvider> providers = asList(
+        List<ExchangeRateProvider> providers = withXmrPrice(
                 buildDummyExchangeRateProviderWithRate("mercadoBitcoin", fiatCoin, 1.0),  // outlier - low
                 buildDummyExchangeRateProviderWithRate("coinGecko", fiatCoin, 129000.0),
                 buildDummyExchangeRateProviderWithRate("binance", fiatCoin, 131000.0));
@@ -209,7 +344,7 @@ public class ExchangeRateServiceTest {
     @Test
     public void havenoIndexCalculation_oneOutlierPriceCloseRange() {
         String fiatCoin = "BRL";
-        List<ExchangeRateProvider> providers = asList(
+        List<ExchangeRateProvider> providers = withXmrPrice(
                 buildDummyExchangeRateProviderWithRate("mercadoBitcoin", fiatCoin, 124545.5),
                 buildDummyExchangeRateProviderWithRate("coinGecko", fiatCoin, 124083.752),
                 buildDummyExchangeRateProviderWithRate("binance", fiatCoin, 124726.0));
@@ -221,7 +356,7 @@ public class ExchangeRateServiceTest {
     @Test
     public void havenoIndexCalculation_twoOutlierPrices() {
         String fiatCoin = "GBP";
-        List<ExchangeRateProvider> providers = asList(
+        List<ExchangeRateProvider> providers = withXmrPrice(
                 buildDummyExchangeRateProviderWithRate("bitstamp", fiatCoin, 20788.0),
                 buildDummyExchangeRateProviderWithRate("bitfinex", fiatCoin, 19780.0), // outlier - low
                 buildDummyExchangeRateProviderWithRate("kraken", fiatCoin, 20795.0),
@@ -237,7 +372,7 @@ public class ExchangeRateServiceTest {
     @Test
     public void havenoIndexCalculation_altcoinOutlierPrices() {
         String altcoin = "ETH";
-        List<ExchangeRateProvider> providers = asList(
+        List<ExchangeRateProvider> providers = withXmrPrice(
                 buildDummyExchangeRateProviderWithRate("bitflyer", altcoin, 0.06262),
                 buildDummyExchangeRateProviderWithRate("bitstamp", altcoin, 0.0625939),
                 buildDummyExchangeRateProviderWithRate("kraken", altcoin, 0.06259),
@@ -254,7 +389,7 @@ public class ExchangeRateServiceTest {
     @Test
     public void havenoIndexCalculation_allSamePricesAltcoin() {
         String altcoin = "DOGE";
-        List<ExchangeRateProvider> providers = asList(
+        List<ExchangeRateProvider> providers = withXmrPrice(
                 buildDummyExchangeRateProviderWithRate("bitfinex", altcoin, 2.37E-6),
                 buildDummyExchangeRateProviderWithRate("kraken", altcoin, 2.37E-6),
                 buildDummyExchangeRateProviderWithRate("coinbasePro", altcoin, 2.37E-6));
@@ -266,7 +401,7 @@ public class ExchangeRateServiceTest {
     @Test
     public void havenoIndexCalculation_allSamePricesFiat() {
         String fiat = "USD";
-        List<ExchangeRateProvider> providers = asList(
+        List<ExchangeRateProvider> providers = withXmrPrice(
                 buildDummyExchangeRateProviderWithRate("bitfinex", fiat, 10000.0),
                 buildDummyExchangeRateProviderWithRate("kraken", fiat, 10000.0),
                 buildDummyExchangeRateProviderWithRate("coinbasePro", fiat, 10000.0));
@@ -388,6 +523,14 @@ public class ExchangeRateServiceTest {
         return retrievedRates;
     }
 
+    private Map<String, Double> getPricesByPair(Map<String, Object> retrievedData) {
+        Map<String, Double> prices = new HashMap<>();
+        for (ExchangeRate rate : validateAndGetRetrievedRates(retrievedData)) {
+            prices.put(rate.getBaseCurrency() + "/" + rate.getCounterCurrency(), rate.getPrice());
+        }
+        return prices;
+    }
+
     /**
      * Performs generic sanity checks on the response format and contents.
      *
@@ -421,7 +564,7 @@ public class ExchangeRateServiceTest {
         checkHavenoIndexCalculation(retrievedData, providers, outlierProviderNames);
     }
 
-    // checks that the haveno index equals the average of all retrieved quotes
+    // checks that the haveno index equals the average of all retrieved btc quotes, with xmr priced at 1 btc
     private void checkHavenoIndexCalculation(List<ExchangeRate> retrievedRates,
                                            List<ExchangeRateProvider> providers,
                                            List<String> optionalOutlierProviderNames) {
@@ -435,7 +578,8 @@ public class ExchangeRateServiceTest {
         Map<String, List<ExchangeRate>> currencyCodeToExchangeRatesFromProviders = new HashMap<>();
         for (ExchangeRateProvider p : providers) {
             for (ExchangeRate exchangeRate : p.get()) {
-                String currencyCode = "XMR".equals(exchangeRate.getBaseCurrency()) ? exchangeRate.getCounterCurrency() : exchangeRate.getBaseCurrency();
+                if ("XMR".equals(exchangeRate.getBaseCurrency())) continue;
+                String currencyCode = "BTC".equals(exchangeRate.getBaseCurrency()) ? exchangeRate.getCounterCurrency() : exchangeRate.getBaseCurrency();
                 if (currencyCodeToExchangeRatesFromProviders.containsKey(currencyCode)) {
                     List<ExchangeRate> l = new ArrayList<>(currencyCodeToExchangeRatesFromProviders.get(currencyCode));
                     l.add(exchangeRate);
@@ -460,7 +604,7 @@ public class ExchangeRateServiceTest {
             // currency, the service should return a single aggregate rate
             // Expected value for aggregate rate = avg(provider rates)
             // This formula works for any number of providers for a specific currency
-            assertEquals(testHavenoIndex.getAsDouble(), actualHavenoIndex.getPrice(), "Service returned incorrect aggregate rate");
+            assertEquals(testHavenoIndex.getAsDouble(), actualHavenoIndex.getPrice(), 1e-12, "Service returned incorrect aggregate rate");
         });
     }
 
@@ -490,8 +634,8 @@ public class ExchangeRateServiceTest {
                 for (int i = 0; i < numberOfRatesAvailable; i++) {
                     exchangeRates.add(new ExchangeRate(
                             // random symbol, avoid duplicates
-                            "XMR",
                             "DUM-" + getRandomAlphaNumericString(3),
+                            "BTC",
                             ThreadLocalRandom.current().nextDouble(1, 1000), // random price
                             System.currentTimeMillis(),
                             getName())); // ExchangeRateProvider name
@@ -531,7 +675,7 @@ public class ExchangeRateServiceTest {
                 // Simulate the required amount of rates
                 for (String rateCurrencyCode : rateCurrencyCodes) {
                     exchangeRates.add(new ExchangeRate(
-                            "XMR",
+                            "BTC",
                             rateCurrencyCode,
                             ThreadLocalRandom.current().nextDouble(1, 1000), // random price
                             System.currentTimeMillis(),
@@ -576,8 +720,8 @@ public class ExchangeRateServiceTest {
                 HashSet<ExchangeRate> exchangeRates = new HashSet<>();
                 boolean isFiat = CurrencyUtil.isFiatCurrency(currencyCode);
                 exchangeRates.add(new ExchangeRate(
-                        isFiat ? "XMR" : currencyCode,
-                        isFiat ? currencyCode : "XMR",
+                        isFiat ? "BTC" : currencyCode,
+                        isFiat ? currencyCode : "BTC",
                         rate,
                         timestamp,
                         getName())); // ExchangeRateProvider name
@@ -593,6 +737,38 @@ public class ExchangeRateServiceTest {
         }
         dummyProvider.stop();
         return dummyProvider;
+    }
+
+    private ExchangeRateProvider buildDummyExchangeRateProviderWithRates(String providerName, Map<String, Double> pricesByPair) {
+        var dummyProvider = new ExchangeRateProvider(
+                new StandardEnvironment(),
+                providerName,
+                providerName,
+                Duration.ofDays(1)) {
+
+            @Override
+            protected Set<ExchangeRate> doGet() {
+                HashSet<ExchangeRate> exchangeRates = new HashSet<>();
+                pricesByPair.forEach((pair, price) -> exchangeRates.add(new ExchangeRate(
+                        pair.split("/")[0],
+                        pair.split("/")[1],
+                        price,
+                        System.currentTimeMillis(),
+                        getName()))); // ExchangeRateProvider name
+                return exchangeRates;
+            }
+        };
+
+        dummyProvider.put(dummyProvider.doGet());
+        dummyProvider.stop();
+        return dummyProvider;
+    }
+
+    // adds three exchanges which price xmr at 1 btc, so that the xmr price of a currency equals its btc price
+    private List<ExchangeRateProvider> withXmrPrice(ExchangeRateProvider... providers) {
+        List<ExchangeRateProvider> result = new ArrayList<>(asList(providers));
+        for (String name : List.of("xmr1", "xmr2", "xmr3")) result.add(buildDummyExchangeRateProviderWithRates(name, Map.of("XMR/BTC", 1.0)));
+        return result;
     }
 
     private static String getRandomAlphaNumericString(int length) {

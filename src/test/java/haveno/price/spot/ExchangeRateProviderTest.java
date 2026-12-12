@@ -81,7 +81,7 @@ public class ExchangeRateProviderTest {
 
         Map<String, Object> result = new ExchangeRateService(new StandardEnvironment(), List.of(provider), List.of()).getAllMarketPrices();
         assertEquals(2, result.get(provider.getPrefix() + "Count"));
-        assertEquals(List.of(usd), result.get("data"));
+        assertEquals(List.of(), result.get("data")); // one exchange cannot price xmr
     }
 
     private void assertPrice(String expected, Ticker ticker) {

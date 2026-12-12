@@ -61,6 +61,8 @@ class ExchangeRateService {
     private static final String BTC = "BTC";
     private static final String XMR = "XMR";
     private static final String USD = "USD";
+    private static final int MIN_XMR_PROVIDERS = 3;
+    private static final double MAX_XMR_DEVIATION = 0.025; // max distance from the median for an exchange to agree with it
 
     /**
      * Construct an {@link ExchangeRateService} with a list of all
@@ -96,18 +98,20 @@ class ExchangeRateService {
     private List<ExchangeRate> getAggregateExchangeRatesXmr(Map<String, Map<String, List<ExchangeRate>>> exchangeRates) {
 
         // fetch all aggregate rates
-        Map<String, Map<String, ExchangeRate>> aggregateRates = getAggregateExchangeRates(exchangeRates);
+        boolean maybeLogDetails = gatedLogging.gatingOperation();
+        Map<String, Map<String, ExchangeRate>> aggregateRates = getAggregateExchangeRates(exchangeRates, maybeLogDetails);
+
+        // replace the xmr markets with the xmr price which the exchanges agree on
+        ExchangeRate xmrBtcRate = getXmrBtcRate(exchangeRates, maybeLogDetails);
+        if (xmrBtcRate == null) return new ArrayList<>();
+        aggregateRates.values().forEach(m -> m.remove(XMR));
+        aggregateRates.put(XMR, Map.of(BTC, xmrBtcRate));
 
         // translate each rate to xmr
         Map<String, Map<String, ExchangeRate>> xmrAggregateRates = new HashMap<>();
         aggregateRates.values().stream()
                 .flatMap(m -> m.values().stream())
                 .forEach(r -> {
-
-                    // skip if more direct rate is available
-                    if (!isDirectRate(r) && hasDirectRate(r, aggregateRates)) {
-                        return;
-                    }
 
                     // translate to xmr
                     ExchangeRate xmrRate = translateExchangeRateToXmr(r, aggregateRates);
@@ -128,15 +132,71 @@ class ExchangeRateService {
                 .collect(Collectors.toList());
     }
 
-    private boolean isDirectRate(ExchangeRate rate) {
-        return rate.getBaseCurrency().equals(XMR) || rate.getCounterCurrency().equals(XMR);
+    // Returns the XMR price in BTC as the median of the exchanges, where the price at each
+    // exchange is the median of its XMR markets.
+    private ExchangeRate getXmrBtcRate(Map<String, Map<String, List<ExchangeRate>>> exchangeRates, boolean maybeLogDetails) {
+
+        // group rates by provider
+        Map<String, List<ExchangeRate>> ratesByProvider = exchangeRates.values().stream()
+                .flatMap(m -> m.values().stream())
+                .flatMap(List::stream)
+                .collect(Collectors.groupingBy(ExchangeRate::getProvider));
+
+        // get the median price of the xmr markets of each provider
+        List<Double> prices = new ArrayList<>();
+        long timestamp = 0;
+        for (List<ExchangeRate> providerRates : ratesByProvider.values()) {
+            Map<String, Map<String, ExchangeRate>> ownRates = providerRates.stream()
+                    .collect(Collectors.groupingBy(ExchangeRate::getBaseCurrency, Collectors.toMap(ExchangeRate::getCounterCurrency, r -> r, (r1, r2) -> r1)));
+            List<Double> marketPrices = new ArrayList<>();
+            for (ExchangeRate rate : providerRates) {
+                ExchangeRate market = getXmrBtcMarketRate(rate, ownRates);
+                if (market == null) continue;
+                marketPrices.add(market.getPrice());
+                timestamp = Math.max(timestamp, market.getTimestamp());
+            }
+            if (!marketPrices.isEmpty()) prices.add(median(marketPrices));
+        }
+        // without three exchanges in agreement, bad quotes can skew every derived price
+        double price = prices.isEmpty() ? 0 : median(prices);
+        long agreeing = prices.stream().filter(p -> Math.abs(p - price) <= price * MAX_XMR_DEVIATION).count();
+        if (agreeing < MIN_XMR_PROVIDERS) {
+            if (maybeLogDetails && !exchangeRates.isEmpty()) log.warn("Only {} of {} XMR providers agree on a price, publishing no prices", agreeing, prices.size());
+            return null;
+        }
+        return new ExchangeRate(XMR, BTC, price, timestamp, "Haveno-Aggregate");
     }
 
-    private boolean hasDirectRate(ExchangeRate rate, Map<String, Map<String, ExchangeRate>> aggregateRates) {
-        boolean isCryptoPair = CurrencyUtil.isCryptoCurrency(rate.getCounterCurrency());
-        String baseCurrency = isCryptoPair ? rate.getBaseCurrency() : XMR;
-        String counterCurrency = isCryptoPair ? XMR : rate.getCounterCurrency();
-        return aggregateRates.containsKey(baseCurrency) && aggregateRates.get(baseCurrency).containsKey(counterCurrency);
+    // Use the same exchange for both legs so one bad BTC quote cannot affect multiple votes.
+    private ExchangeRate getXmrBtcMarketRate(ExchangeRate rate, Map<String, Map<String, ExchangeRate>> ownRates) {
+        boolean isXmrBase = rate.getBaseCurrency().equals(XMR);
+        if (!isXmrBase && !rate.getCounterCurrency().equals(XMR)) return null;
+        String currencyCode = isXmrBase ? rate.getCounterCurrency() : rate.getBaseCurrency();
+        if (currencyCode.equals(XMR)) return null;
+        double price = isXmrBase ? rate.getPrice() : 1 / rate.getPrice();
+        long timestamp = rate.getTimestamp();
+        if (!currencyCode.equals(BTC)) {
+            ExchangeRate btcRate = getBtcRate(currencyCode, ownRates);
+            if (btcRate == null) return null;
+            price = btcRate.getBaseCurrency().equals(BTC) ? price / btcRate.getPrice() : price * btcRate.getPrice();
+            timestamp = Math.min(timestamp, btcRate.getTimestamp());
+        }
+        return new ExchangeRate(XMR, BTC, price, timestamp, rate.getProvider());
+    }
+
+    // Returns the BTC market for the given currency in either direction.
+    private ExchangeRate getBtcRate(String currencyCode, Map<String, Map<String, ExchangeRate>> rates) {
+        ExchangeRate fiatRate = rates.getOrDefault(BTC, Map.of()).get(currencyCode);
+        return fiatRate != null ? fiatRate : rates.getOrDefault(currencyCode, Map.of()).get(BTC);
+    }
+
+    private static double median(List<Double> values) {
+        values.sort(Double::compare);
+        int middle = values.size() / 2;
+        double upper = values.get(middle);
+        if (values.size() % 2 == 1) return upper;
+        double lower = values.get(middle - 1);
+        return lower + (upper - lower) / 2;
     }
 
     private ExchangeRate translateExchangeRateToXmr(ExchangeRate rate, Map<String, Map<String, ExchangeRate>> aggregateRates) {
@@ -153,9 +213,6 @@ class ExchangeRateService {
                     rate.getTimestamp(),
                     rate.getProvider());
         }
-
-        // use direct rate if available
-        if (isDirectRate(rate)) return rate;
 
         // translate to xmr
         ExchangeRate xmrBtcRate = aggregateRates.containsKey(XMR) ? aggregateRates.get(XMR).get(BTC) : null;
@@ -227,8 +284,7 @@ class ExchangeRateService {
      * 
      * @return all aggregate {@link ExchangeRate}s
      */
-    private Map<String, Map<String, ExchangeRate>> getAggregateExchangeRates(Map<String, Map<String, List<ExchangeRate>>> exchangeRates) {
-        boolean maybeLogDetails = gatedLogging.gatingOperation();
+    private Map<String, Map<String, ExchangeRate>> getAggregateExchangeRates(Map<String, Map<String, List<ExchangeRate>>> exchangeRates, boolean maybeLogDetails) {
 
         // aggregate exchange rates
         Map<String, Map<String, ExchangeRate>> aggregateRates = new HashMap<>();
