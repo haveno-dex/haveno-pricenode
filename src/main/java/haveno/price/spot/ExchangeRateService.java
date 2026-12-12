@@ -80,31 +80,23 @@ class ExchangeRateService {
 
     public Map<String, Object> getAllMarketPrices() {
 
+        // use the same provider snapshot for prices and metadata
+        Map<String, Object> result = new LinkedHashMap<>();
+        Map<String, Map<String, List<ExchangeRate>>> exchangeRates = getAllExchangeRates(result);
+
         // get aggregate exchange rates for xmr
-        List<ExchangeRate> aggregateExchangeRates = getAggregateExchangeRatesXmr();
+        List<ExchangeRate> aggregateExchangeRates = getAggregateExchangeRatesXmr(exchangeRates);
         aggregateExchangeRates.sort(Comparator.comparing(ExchangeRate::getBaseCurrency).thenComparing(ExchangeRate::getCounterCurrency));
 
-        // get metadata
-        Map<String, Object> metadata = new LinkedHashMap<>();
-        providers.forEach(p -> {
-            p.maybeClearStaleRates();
-            // Specific metadata fields for specific providers are expected by the client,
-            // mostly for historical reasons
-            // Therefore, add metadata fields for all known providers
-            // Rates are encapsulated in the "data" map below
-            metadata.putAll(getMetadata(p));
-        });
-
         // return result
-        LinkedHashMap<String, Object> result = new LinkedHashMap<>(metadata);
         result.put("data", aggregateExchangeRates);
         return result;
     }
 
-    private List<ExchangeRate> getAggregateExchangeRatesXmr() {
+    private List<ExchangeRate> getAggregateExchangeRatesXmr(Map<String, Map<String, List<ExchangeRate>>> exchangeRates) {
 
         // fetch all aggregate rates
-        Map<String, Map<String, ExchangeRate>> aggregateRates = getAggregateExchangeRates();
+        Map<String, Map<String, ExchangeRate>> aggregateRates = getAggregateExchangeRates(exchangeRates);
 
         // translate each rate to xmr
         Map<String, Map<String, ExchangeRate>> xmrAggregateRates = new HashMap<>();
@@ -235,11 +227,8 @@ class ExchangeRateService {
      * 
      * @return all aggregate {@link ExchangeRate}s
      */
-    private Map<String, Map<String, ExchangeRate>> getAggregateExchangeRates() {
-
-        // fetch all exchange rates
+    private Map<String, Map<String, ExchangeRate>> getAggregateExchangeRates(Map<String, Map<String, List<ExchangeRate>>> exchangeRates) {
         boolean maybeLogDetails = gatedLogging.gatingOperation();
-        Map<String, Map<String, List<ExchangeRate>>> exchangeRates = getAllExchangeRates();
 
         // aggregate exchange rates
         Map<String, Map<String, ExchangeRate>> aggregateRates = new HashMap<>();
@@ -324,12 +313,14 @@ class ExchangeRateService {
     }
 
     /**
-     * @return All {@link ExchangeRate}s from all providers.
+     * @param metadata Populated for all known providers, including those without rates.
+     * @return Fresh {@link ExchangeRate}s from all providers.
      */
-    private Map<String, Map<String, List<ExchangeRate>>> getAllExchangeRates() {
+    private Map<String, Map<String, List<ExchangeRate>>> getAllExchangeRates(Map<String, Object> metadata) {
         Map<String, Map<String, List<ExchangeRate>>> exchangeRates = new HashMap<>();
         for (ExchangeRateProvider p : providers) {
-            Set<ExchangeRate> providerRates = p.get();
+            Set<ExchangeRate> providerRates = p.getFreshRates();
+            metadata.putAll(getMetadata(p, providerRates));
             if (providerRates == null) continue;
             for (ExchangeRate providerRate : providerRates) {
                 if (!exchangeRates.containsKey(providerRate.getBaseCurrency())) exchangeRates.put(providerRate.getBaseCurrency(), new HashMap<String, List<ExchangeRate>>());
@@ -343,7 +334,7 @@ class ExchangeRateService {
         return exchangeRates;
     }
 
-    private Map<String, Object> getMetadata(ExchangeRateProvider provider) {
+    private Map<String, Object> getMetadata(ExchangeRateProvider provider, Set<ExchangeRate> exchangeRates) {
         Map<String, Object> metadata = new LinkedHashMap<>();
 
         // In case a provider is not available we still want to deliver the data of the
@@ -351,7 +342,6 @@ class ExchangeRateService {
         // Haveno app will check if the timestamp is in a tolerance window and if it is too
         // old it will show that the price is not available.
         long timestamp = 0;
-        Set<ExchangeRate> exchangeRates = provider.get();
         try {
             if (exchangeRates != null) {
                 timestamp = getTimestamp(provider, exchangeRates);

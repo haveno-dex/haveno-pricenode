@@ -151,23 +151,23 @@ public abstract class ExchangeRateProvider extends PriceProvider<Set<ExchangeRat
                 .collect(Collectors.toSet());
     }
 
-    public void maybeClearStaleRates() {
-        if (get() == null) {
-            return;
-        }
+    Set<ExchangeRate> getFreshRates() {
+        Set<ExchangeRate> rates = get();
+        if (rates == null) return null;
+
         // a stale rate is older than the specified interval, except:
         // timestamp of 0L is used as special case re: CoinMarketCap and BitcoinAverage
         //   (https://github.com/haveno-network/haveno-pricenode/issues/23)
         long staleTimestamp = new Date().getTime() - STALE_PRICE_INTERVAL_MILLIS;
-        Set<ExchangeRate> nonStaleRates = get().stream()
+        Set<ExchangeRate> nonStaleRates = rates.stream()
                 .filter(e -> e.getTimestamp() == 0L || e.getTimestamp() > staleTimestamp)
                 .collect(Collectors.toSet());
-        long numberOriginalRates = get().size();
-        if (numberOriginalRates > nonStaleRates.size()) {
-            put(nonStaleRates);
-            log.warn("{} {} stale rates removed, now {} rates",
-                    getName(), numberOriginalRates, nonStaleRates.size());
+        if (nonStaleRates.size() == rates.size()) return rates;
+        if (gatedLogging.gatingOperation()) {
+            log.warn("{} {} stale rates skipped, now {} rates",
+                    getName(), rates.size() - nonStaleRates.size(), nonStaleRates.size());
         }
+        return nonStaleRates;
     }
 
     @Override
