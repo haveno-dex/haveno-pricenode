@@ -159,15 +159,16 @@ public abstract class ExchangeRateProvider extends PriceProvider<Set<ExchangeRat
         // timestamp of 0L is used as special case re: CoinMarketCap and BitcoinAverage
         //   (https://github.com/haveno-network/haveno-pricenode/issues/23)
         long staleTimestamp = new Date().getTime() - STALE_PRICE_INTERVAL_MILLIS;
-        Set<ExchangeRate> nonStaleRates = rates.stream()
+        Set<ExchangeRate> validRates = rates.stream()
                 .filter(e -> e.getTimestamp() == 0L || e.getTimestamp() > staleTimestamp)
+                .filter(e -> e.getPrice() > 0 && Double.isFinite(e.getPrice()))
                 .collect(Collectors.toSet());
-        if (nonStaleRates.size() == rates.size()) return rates;
+        if (validRates.size() == rates.size()) return rates;
         if (gatedLogging.gatingOperation()) {
-            log.warn("{} {} stale rates skipped, now {} rates",
-                    getName(), rates.size() - nonStaleRates.size(), nonStaleRates.size());
+            log.warn("{} {} stale or invalid rates skipped, now {} rates",
+                    getName(), rates.size() - validRates.size(), validRates.size());
         }
-        return nonStaleRates;
+        return validRates;
     }
 
     @Override

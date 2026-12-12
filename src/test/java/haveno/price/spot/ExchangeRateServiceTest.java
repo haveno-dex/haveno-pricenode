@@ -198,7 +198,7 @@ public class ExchangeRateServiceTest {
     public void havenoIndexCalculation_oneOutlierPriceWideRange() {
         String fiatCoin = "BRL";
         List<ExchangeRateProvider> providers = asList(
-                buildDummyExchangeRateProviderWithRate("mercadoBitcoin", fiatCoin, 0.0),  // outlier - low
+                buildDummyExchangeRateProviderWithRate("mercadoBitcoin", fiatCoin, 1.0),  // outlier - low
                 buildDummyExchangeRateProviderWithRate("coinGecko", fiatCoin, 129000.0),
                 buildDummyExchangeRateProviderWithRate("binance", fiatCoin, 131000.0));
         Map<String, Object> retrievedData = new ExchangeRateService(new StandardEnvironment(), providers, Collections.emptyList()).getAllMarketPrices();
