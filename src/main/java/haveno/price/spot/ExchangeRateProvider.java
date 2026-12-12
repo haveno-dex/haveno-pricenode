@@ -74,6 +74,7 @@ import java.util.stream.Stream;
 public abstract class ExchangeRateProvider extends PriceProvider<Set<ExchangeRate>> {
 
     private static final long STALE_PRICE_INTERVAL_MILLIS = TimeUnit.MINUTES.toMillis(10);
+    private static final BigDecimal MAX_SPREAD = new BigDecimal("0.02"); // max spread between bid and ask relative to their midpoint
     private static Set<String> SUPPORTED_CRYPTO_CURRENCIES = new HashSet<>();
     private static Set<String> SUPPORTED_FIAT_CURRENCIES = new HashSet<>();
     private final Set<String> providerExclusionList = new HashSet<>();
@@ -341,14 +342,8 @@ public abstract class ExchangeRateProvider extends PriceProvider<Set<ExchangeRat
                 .forEach(t -> {
 
                     // get price
-                    BigDecimal price = null;
-                    if (t.getBid() != null && t.getAsk() != null) {
-                        price = t.getBid().add(t.getAsk()).divide(BigDecimal.valueOf(2), 16, RoundingMode.HALF_UP); // use midpoint with high precision if available
-                    } else if (t.getLast() != null) {
-                        price = t.getLast(); // fallback to last price
-                    } else {
-                        return;
-                    }
+                    BigDecimal price = getPrice(t);
+                    if (price == null) return;
 
                     // extract base and counter currencies
                     String baseCode = t.getInstrument().getBase().getCurrencyCode();
@@ -359,11 +354,6 @@ public abstract class ExchangeRateProvider extends PriceProvider<Set<ExchangeRat
 
                     // handle inverted price
                     if (isInverted.test(t)) {
-                        if (price.compareTo(BigDecimal.ZERO) == 0) {
-                            log.warn("Cannot invert midpoint price for {}/{} because it is zero.", baseCode, counterCode);
-                            return;
-                        }
-
                         // Haveno price format currently expects all cryptocurrencies with BTC or XMR as the denominator
                         // most stable coins are quoted as fiat (DAI being an exception on SOME exchanges),
                         // they need have price inverted for Haveno client to handle them properly.
@@ -389,6 +379,22 @@ public abstract class ExchangeRateProvider extends PriceProvider<Set<ExchangeRat
                 });
 
         return result;
+    }
+
+    // Returns the midpoint between bid and ask if available, otherwise the last price.
+    // Returns null if there is no positive price or the spread is too wide for a reliable midpoint.
+    BigDecimal getPrice(Ticker t) {
+        if (t.getBid() == null || t.getAsk() == null) {
+            BigDecimal last = t.getLast();
+            return last != null && last.signum() > 0 ? last : null;
+        }
+        BigDecimal midpoint = t.getBid().add(t.getAsk()).divide(BigDecimal.valueOf(2), 16, RoundingMode.HALF_UP); // use midpoint with high precision
+        if (midpoint.signum() <= 0) return null;
+        if (t.getAsk().subtract(t.getBid()).abs().compareTo(midpoint.multiply(MAX_SPREAD)) > 0) {
+            log.info("{} is skipped, spread between bid {} and ask {} is too wide.", t.getInstrument(), t.getBid(), t.getAsk());
+            return null;
+        }
+        return midpoint;
     }
 
     /**
