@@ -2,6 +2,7 @@ plugins {
     id 'application'
     alias(libs.plugins.springboot)
     id 'haveno.post-build'
+    id 'org.openjfx.javafxplugin' version '0.1.0'
 }
 
 repositories {
@@ -18,6 +19,12 @@ version = file("src/main/resources/version.txt").text.trim()
 
 application {
     project.mainClassName = 'haveno.price.Main'
+}
+
+// Resolves the per platform JavaFX jars which haveno core needs at runtime
+javafx {
+    version = '21.0.13.1'
+    modules = ['javafx.base', 'javafx.graphics']
 }
 
 java {
