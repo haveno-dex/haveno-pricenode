@@ -19,9 +19,12 @@ package haveno.price.spot;
 
 import haveno.common.config.Config;
 import haveno.price.PriceController;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
 import java.util.Map;
 
 @RestController
@@ -34,8 +37,11 @@ class ExchangeRateController extends PriceController {
     }
 
     @GetMapping(path = "/getAllMarketPrices")
-    public Map<String, Object> getAllMarketPrices() {
-        return exchangeRateService.getAllMarketPrices();
+    public ResponseEntity<Map<String, Object>> getAllMarketPrices() {
+        Map<String, Object> result = exchangeRateService.getAllMarketPrices();
+        // let clients retry another pricenode when no prices are available
+        if (result.get("data") instanceof List<?> prices && !prices.isEmpty()) return ResponseEntity.ok(result);
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(result);
     }
 
     static String translateFieldName(String name) {
