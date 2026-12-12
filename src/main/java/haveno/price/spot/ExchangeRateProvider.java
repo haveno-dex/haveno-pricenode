@@ -59,6 +59,7 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -218,15 +219,11 @@ public abstract class ExchangeRateProvider extends PriceProvider<Set<ExchangeRat
 
         // Find the desired fiat pairs (pair format is BTC|XMR-FIAT)
         List<Instrument> desiredFiatPairs = allCurrencyPairsOnExchange.stream()
-                .filter(cp -> cp.getBase().equals(Currency.BTC) || (cp.getBase().equals(Currency.XMR) && !cp.getCounter().equals(Currency.BTC)))
-                .filter(cp -> getSupportedFiatCurrencies().contains(cp.getCounter().getCurrencyCode()) ||
-                        // include also stablecoins, which are quoted fiat-like.. see below isInverted()
-                        getSupportedCryptoCurrencies().contains(translateToHavenoCurrency(cp.getCounter().getCurrencyCode())))
+                .filter(this::isDesiredFiatPair)
                 .collect(Collectors.toList());
         // Find the desired crypto pairs (pair format is CRYPTO-BTC|XMR)
         List<Instrument> desiredCryptoPairs = allCurrencyPairsOnExchange.stream()
-                .filter(cp -> cp.getCounter().equals(Currency.BTC) || (cp.getCounter().equals(Currency.XMR) && !cp.getBase().equals(Currency.BTC)))
-                .filter(cp -> getSupportedCryptoCurrencies().contains(cp.getBase().getCurrencyCode()))
+                .filter(this::isDesiredCryptoPair)
                 .collect(Collectors.toList());
 
         // Retrieve in bulk all tickers offered by the exchange
@@ -336,50 +333,85 @@ public abstract class ExchangeRateProvider extends PriceProvider<Set<ExchangeRat
         // Create an ExchangeRate for each desired currency pair ticker that was retrieved
         Predicate<Ticker> isDesiredFiatPair = t -> desiredFiatPairs.contains(t.getInstrument());
         Predicate<Ticker> isDesiredCryptoPair = t -> desiredCryptoPairs.contains(t.getInstrument());
-        Predicate<Ticker> isInverted = t -> desiredFiatPairs.contains(t.getInstrument()) &&
-                getSupportedCryptoCurrencies().contains(translateToHavenoCurrency(t.getInstrument().getCounter().getCurrencyCode()));
         tickersRetrievedFromExchange.stream()
                 .filter(isDesiredFiatPair.or(isDesiredCryptoPair)) // Only consider desired pairs
-                .forEach(t -> {
-
-                    // get price
-                    BigDecimal price = getPrice(t);
-                    if (price == null) return;
-
-                    // extract base and counter currencies
-                    String baseCode = t.getInstrument().getBase().getCurrencyCode();
-                    String counterCode = t.getInstrument().getCounter().getCurrencyCode();
-                    BigDecimal finalPrice = price;
-                    String finalBaseCode = baseCode;
-                    String finalCounterCode = counterCode;
-
-                    // handle inverted price
-                    if (isInverted.test(t)) {
-                        // Haveno price format currently expects all cryptocurrencies with BTC or XMR as the denominator
-                        // most stable coins are quoted as fiat (DAI being an exception on SOME exchanges),
-                        // they need have price inverted for Haveno client to handle them properly.
-                        finalPrice = BigDecimal.ONE.divide(price, 16, RoundingMode.HALF_UP);
-                        finalBaseCode = counterCode;
-                        finalCounterCode = baseCode;
-
-                        log.info("{}/{} is inverted, price translated from {} to {} for Haveno client.",
-                                baseCode, counterCode, price, finalPrice);
-                    }
-
-                    // create spot price with base and counter currencies
-                    Date rateTimestamp = t.getTimestamp() == null ? new Date() : t.getTimestamp(); // some exchanges don't provide timestamps
-                    ExchangeRate rate = new ExchangeRate(
-                        translateToHavenoCurrency(finalBaseCode),
-                        translateToHavenoCurrency(finalCounterCode),
-                        finalPrice,
-                        rateTimestamp,
-                        this.getName()
-                    );
-
-                    result.add(rate);
-                });
+                .map(this::toExchangeRate)
+                .filter(Objects::nonNull)
+                .forEach(result::add);
 
         return result;
+    }
+
+    // Returns the rates of the desired tickers retrieved without the XChange library.
+    // Returns an empty set if there is a problem with the feed, like doGet(Class).
+    protected Set<ExchangeRate> doGet(Supplier<List<Ticker>> tickers) {
+        try {
+            return tickers.get().stream()
+                    .filter(t -> isDesiredFiatPair(t.getInstrument()) || isDesiredCryptoPair(t.getInstrument()))
+                    .map(this::toExchangeRate)
+                    .filter(Objects::nonNull)
+                    .collect(Collectors.toSet());
+        } catch (Exception e) {
+            log.warn(e.toString());
+        }
+        return new HashSet<>();
+    }
+
+    private boolean isDesiredFiatPair(Instrument cp) {
+        return (cp.getBase().equals(Currency.BTC) || (cp.getBase().equals(Currency.XMR) && !cp.getCounter().equals(Currency.BTC))) &&
+                (getSupportedFiatCurrencies().contains(cp.getCounter().getCurrencyCode()) ||
+                        // include also stablecoins, which are quoted fiat-like.. see below isInverted()
+                        getSupportedCryptoCurrencies().contains(translateToHavenoCurrency(cp.getCounter().getCurrencyCode())));
+    }
+
+    private boolean isDesiredCryptoPair(Instrument cp) {
+        return (cp.getCounter().equals(Currency.BTC) || (cp.getCounter().equals(Currency.XMR) && !cp.getBase().equals(Currency.BTC))) &&
+                getSupportedCryptoCurrencies().contains(cp.getBase().getCurrencyCode());
+    }
+
+    // Returns the rate of a BTC or XMR pair in the format expected by the Haveno client,
+    // or null if the ticker has no reliable price.
+    ExchangeRate toExchangeRate(Ticker t) {
+
+        // get price
+        BigDecimal price = getPrice(t);
+        if (price == null) return null;
+
+        // extract base and counter currencies
+        String baseCode = t.getInstrument().getBase().getCurrencyCode();
+        String counterCode = t.getInstrument().getCounter().getCurrencyCode();
+        BigDecimal finalPrice = price;
+        String finalBaseCode = baseCode;
+        String finalCounterCode = counterCode;
+
+        // handle inverted price
+        if (isInverted(t.getInstrument())) {
+            // Haveno price format currently expects all cryptocurrencies with BTC or XMR as the denominator
+            // most stable coins are quoted as fiat (DAI being an exception on SOME exchanges),
+            // they need have price inverted for Haveno client to handle them properly.
+            finalPrice = BigDecimal.ONE.divide(price, 16, RoundingMode.HALF_UP);
+            finalBaseCode = counterCode;
+            finalCounterCode = baseCode;
+
+            log.info("{}/{} is inverted, price translated from {} to {} for Haveno client.",
+                    baseCode, counterCode, price, finalPrice);
+        }
+
+        // create spot price with base and counter currencies
+        Date rateTimestamp = t.getTimestamp() == null ? new Date() : t.getTimestamp(); // some exchanges don't provide timestamps
+        return new ExchangeRate(
+            translateToHavenoCurrency(finalBaseCode),
+            translateToHavenoCurrency(finalCounterCode),
+            finalPrice,
+            rateTimestamp,
+            this.getName()
+        );
+    }
+
+    // Returns true if the pair is a crypto quoted like fiat, with BTC or XMR as its base currency.
+    private boolean isInverted(Instrument cp) {
+        return (cp.getBase().equals(Currency.BTC) || cp.getBase().equals(Currency.XMR)) && !cp.getCounter().equals(Currency.BTC) &&
+                getSupportedCryptoCurrencies().contains(translateToHavenoCurrency(cp.getCounter().getCurrencyCode()));
     }
 
     // Returns the midpoint between bid and ask if available, otherwise the last price.

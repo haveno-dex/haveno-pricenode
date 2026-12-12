@@ -18,9 +18,13 @@
 package haveno.price.spot.providers;
 
 import haveno.price.AbstractExchangeRateProviderTest;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.junit.jupiter.api.Test;
+import org.knowm.xchange.dto.marketdata.Ticker;
 import org.springframework.core.env.StandardEnvironment;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @Slf4j
 public class PoloniexTest extends AbstractExchangeRateProviderTest {
@@ -30,4 +34,15 @@ public class PoloniexTest extends AbstractExchangeRateProviderTest {
         doGet_successfulCall(new Poloniex(new StandardEnvironment()));
     }
 
+    @Test
+    public void toTicker_preservesBidAskAndRecordTime() throws Exception {
+        String json = """
+                {"symbol":"XMR_BTC","bid":"0.007051","ask":"0.00717","close":"0.00704","ts":1797098333555}
+                """;
+        Ticker ticker = new ObjectMapper().readValue(json, Poloniex.PoloniexTicker.class).toTicker();
+        assertEquals("XMR/BTC", ticker.getInstrument().toString());
+        assertEquals("0.007051", ticker.getBid().toPlainString());
+        assertEquals("0.00717", ticker.getAsk().toPlainString());
+        assertEquals(1797098333555L, ticker.getTimestamp().getTime());
+    }
 }
