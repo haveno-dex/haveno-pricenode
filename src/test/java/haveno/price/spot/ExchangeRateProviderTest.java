@@ -30,6 +30,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ExchangeRateProviderTest {
 
@@ -84,8 +85,50 @@ public class ExchangeRateProviderTest {
         assertEquals(List.of(), result.get("data")); // one exchange cannot price xmr
     }
 
+    @Test
+    public void toExchangeRate_invertsCryptoQuotedLikeFiat() {
+        assertRate("USDT", "XMR", 1 / 320.0, ticker("XMR", "USDT", "319", "321"));
+        assertRate("USDT", "BTC", 1 / 50000.0, ticker("BTC", "USDT", "49999", "50001"));
+        assertRate("XMR", "BTC", 0.0061, ticker("XMR", "BTC", "0.00609", "0.00611"));
+        assertRate("XMR", "USD", 320.0, ticker("XMR", "USD", "319", "321"));
+        assertRate("ETH", "BTC", 0.05, ticker("ETH", "BTC", "0.0499", "0.0501"));
+    }
+
+    @Test
+    public void doGet_skipsUndesiredTickers() {
+        Ticker ethBtc = ticker("ETH", "BTC", "0.0499", "0.0501");
+        Ticker ltcBtc = ticker("LTC", "BTC", "0.00079", "0.00081"); // spread over the limit
+        Ticker ethLtc = ticker("ETH", "LTC", "61.9", "62.1"); // pair without BTC or XMR
+        Set<ExchangeRate> rates = provider.doGet(() -> List.of(ethBtc, ltcBtc, ethLtc));
+        assertEquals(1, rates.size());
+        assertEquals("ETH", rates.iterator().next().getBaseCurrency());
+    }
+
+    @Test
+    public void doGet_returnsNoRatesOnFailure() {
+        assertTrue(provider.doGet(() -> {
+            throw new IllegalStateException("feed failed");
+        }).isEmpty());
+    }
+
+    private void assertRate(String expectedBase, String expectedCounter, double expectedPrice, Ticker ticker) {
+        ExchangeRate rate = provider.toExchangeRate(ticker);
+        assertEquals(expectedBase, rate.getBaseCurrency());
+        assertEquals(expectedCounter, rate.getCounterCurrency());
+        assertEquals(expectedPrice, rate.getPrice(), 1e-12);
+        assertEquals("TEST", rate.getProvider());
+    }
+
     private void assertPrice(String expected, Ticker ticker) {
         assertEquals(0, new BigDecimal(expected).compareTo(provider.getPrice(ticker)));
+    }
+
+    private static Ticker ticker(String base, String counter, String bid, String ask) {
+        return new Ticker.Builder()
+                .instrument(new CurrencyPair(base, counter))
+                .bid(new BigDecimal(bid))
+                .ask(new BigDecimal(ask))
+                .build();
     }
 
     private static Ticker ticker(String bid, String ask, String last) {

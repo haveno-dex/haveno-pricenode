@@ -37,24 +37,24 @@ package haveno.price.spot.providers;
 import haveno.price.spot.ExchangeRate;
 import haveno.price.spot.ExchangeRateProvider;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import org.knowm.xchange.currency.CurrencyPair;
+import org.knowm.xchange.dto.marketdata.Ticker;
 import org.springframework.core.env.Environment;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
-import reactor.core.publisher.Flux;
 
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.Date;
 import java.util.List;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 @Component
 class Poloniex extends ExchangeRateProvider {
 
-    private static final List<String> SUPPORTED_CURRENCIES = List.of("ETH", "LTC", "XMR", "ZEC");
-    private static final String POLONIEX_URL = "https://api.poloniex.com/markets/price";
+    private static final List<String> SUPPORTED_SYMBOLS = List.of("ETH_BTC", "LTC_BTC", "XMR_BTC", "ZEC_BTC", "BTC_USDT", "XMR_USDT");
+    private static final String POLONIEX_URL = "https://api.poloniex.com/markets/ticker24h";
     private static final String PROVIDER_NAME = "POLO";
     public Poloniex(Environment env) {
         super(env, PROVIDER_NAME, "poloniex", Duration.ofMinutes(1));
@@ -62,43 +62,38 @@ class Poloniex extends ExchangeRateProvider {
 
     @Override
     public Set<ExchangeRate> doGet() {
-        Flux<PoloniexTicker> poloniexTickerFlux = WebClient.create()
+        return doGet(() -> WebClient.create()
                 .get()
                 .uri(POLONIEX_URL)
                 .accept(MediaType.APPLICATION_JSON)
                 .retrieve()
-                .bodyToFlux(PoloniexTicker.class);
-
-        return poloniexTickerFlux.filter(PoloniexTicker::isSupportedCurrency)
-                .map(PoloniexTicker::toExchangeRate)
-                .collect(Collectors.toSet())
-                .block();
+                .bodyToFlux(PoloniexTicker.class)
+                .filter(PoloniexTicker::isSupportedCurrency)
+                .map(PoloniexTicker::toTicker)
+                .collectList()
+                .block(Duration.ofSeconds(30)));
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    private static class PoloniexTicker {
+    static class PoloniexTicker {
         public String symbol;
-        public String price;
+        public BigDecimal bid;
+        public BigDecimal ask;
+        public Date ts;
 
-        public ExchangeRate toExchangeRate() {
-            return new ExchangeRate(getCurrency(), "BTC", getPrice(), new Date(), PROVIDER_NAME); // TODO: use other currency pairs
-        }
-
-        public BigDecimal getPrice() {
-            return new BigDecimal(price);
-        }
-
-        public String getCurrency() {
-            // DASH_BTC, DOGE_BTC, LTC_BTC, ...
-            return symbol.split("_")[0];
-        }
-
-        private boolean isBtcPair() {
-            return symbol.endsWith("_BTC");
+        public Ticker toTicker() {
+            // ETH_BTC, LTC_BTC, XMR_USDT, ...
+            String[] currencies = symbol.split("_");
+            return new Ticker.Builder()
+                    .instrument(new CurrencyPair(currencies[0], currencies[1]))
+                    .bid(bid)
+                    .ask(ask)
+                    .timestamp(ts)
+                    .build();
         }
 
         public boolean isSupportedCurrency() {
-            return isBtcPair() && SUPPORTED_CURRENCIES.contains(getCurrency());
+            return SUPPORTED_SYMBOLS.contains(symbol);
         }
     }
 }
