@@ -358,14 +358,16 @@ public abstract class ExchangeRateProvider extends PriceProvider<Set<ExchangeRat
     }
 
     private boolean isDesiredFiatPair(Instrument cp) {
-        return (cp.getBase().equals(Currency.BTC) || (cp.getBase().equals(Currency.XMR) && !cp.getCounter().equals(Currency.BTC))) &&
+        return !providerExclusionList.contains(cp.getBase().getCurrencyCode()) &&
+                (cp.getBase().equals(Currency.BTC) || (cp.getBase().equals(Currency.XMR) && !cp.getCounter().equals(Currency.BTC))) &&
                 (getSupportedFiatCurrencies().contains(cp.getCounter().getCurrencyCode()) ||
                         // include also stablecoins, which are quoted fiat-like.. see below isInverted()
                         getSupportedCryptoCurrencies().contains(translateToHavenoCurrency(cp.getCounter().getCurrencyCode())));
     }
 
     private boolean isDesiredCryptoPair(Instrument cp) {
-        return (cp.getCounter().equals(Currency.BTC) || (cp.getCounter().equals(Currency.XMR) && !cp.getBase().equals(Currency.BTC))) &&
+        return !providerExclusionList.contains(cp.getCounter().getCurrencyCode()) &&
+                (cp.getCounter().equals(Currency.BTC) || (cp.getCounter().equals(Currency.XMR) && !cp.getBase().equals(Currency.BTC))) &&
                 getSupportedCryptoCurrencies().contains(cp.getBase().getCurrencyCode());
     }
 
