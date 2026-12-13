@@ -20,6 +20,7 @@ package haveno.price.spot;
 import org.junit.jupiter.api.Test;
 import org.knowm.xchange.currency.CurrencyPair;
 import org.knowm.xchange.dto.marketdata.Ticker;
+import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.StandardEnvironment;
 
 import java.math.BigDecimal;
@@ -102,6 +103,27 @@ public class ExchangeRateProviderTest {
         Set<ExchangeRate> rates = provider.doGet(() -> List.of(ethBtc, ltcBtc, ethLtc));
         assertEquals(1, rates.size());
         assertEquals("ETH", rates.iterator().next().getBaseCurrency());
+    }
+
+    @Test
+    public void doGet_skipsCurrenciesExcludedByProvider() {
+        StandardEnvironment env = new StandardEnvironment();
+        env.getPropertySources().addFirst(new MapPropertySource("test", Map.of("haveno.price.currency.excludedByProvider", "TEST:ETH,TEST:XMR")));
+        ExchangeRateProvider excludingProvider = new ExchangeRateProvider(env, "TEST", "test", Duration.ofMinutes(1)) {
+            @Override
+            protected Set<ExchangeRate> doGet() {
+                return Set.of();
+            }
+        };
+        Set<ExchangeRate> rates = excludingProvider.doGet(() -> List.of(
+                ticker("ETH", "BTC", "0.0499", "0.0501"),
+                ticker("XMR", "USDT", "319", "321"),
+                ticker("XMR", "BTC", "0.00609", "0.00611"),
+                ticker("LTC", "XMR", "0.20", "0.20"),
+                ticker("LTC", "BTC", "0.0012", "0.0012")));
+        assertEquals(1, rates.size());
+        assertEquals("LTC", rates.iterator().next().getBaseCurrency());
+        assertEquals("BTC", rates.iterator().next().getCounterCurrency());
     }
 
     @Test
