@@ -100,10 +100,17 @@ curl -s https://raw.githubusercontent.com/haveno-dex/haveno-pricenode/main/scrip
 
 ### Updating
 
-Update your haveno code in /haveno/haveno with ```git pull```
+To update a pricenode installed with the one-command installer, pull and rebuild as the `haveno-pricenode` user, then restart the service:
 
-Then build an updated pricenode:
-```./gradlew :pricenode:installDist  -x test```
+```bash
+sudo -u haveno-pricenode -H sh -c 'cd ~/haveno-pricenode \
+  && git pull --ff-only \
+  && git submodule update --init --recursive \
+  && ./gradlew clean build -x test < /dev/null'
+sudo systemctl restart haveno-pricenode
+```
+
+Do not rerun the installer to update. It only supports a first install.
 
 ## How to deploy elsewhere
 
